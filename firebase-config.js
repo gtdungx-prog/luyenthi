@@ -1,10 +1,8 @@
-// DÁN cấu hình Firebase của bạn vào đây.
-// Lấy ở: Firebase Console → Project settings → General → "Your apps" → SDK setup and configuration → Config
 window.FIREBASE_CONFIG = {
-  apiKey: "DÁN_apiKey",
-  authDomain: "DÁN_authDomain",
-  projectId: "DÁN_projectId",
-  storageBucket: "DÁN_storageBucket",
-  messagingSenderId: "DÁN_messagingSenderId",
-  appId: "DÁN_appId"
+  apiKey: "AIzaSyCsrOu63Ni3UkUxScij1oBwH29GDrBz4zs",
+  authDomain: "luyenthi-49185.firebaseapp.com",
+  projectId: "luyenthi-49185",
+  storageBucket: "luyenthi-49185.firebasestorage.app",
+  messagingSenderId: "454634383781",
+  appId: "1:454634383781:web:e02213b92465a39cc4604c"
 };
