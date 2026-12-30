@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="vi"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Phòng Thi - Làm bài</title>
+<link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;600;700&display=swap" rel="stylesheet">
+<script src="firebase-config.js"></script>
+<style>
+:root{--bg:#f4f6fb;--card:#fff;--ink:#121a33;--line:#dfe3ef;--blue:#2a3a9f;--on:#dfe5ff;--ok:#c9f2d6;--bad:#ffd5d5}
+@media(prefers-color-scheme:dark){:root{--bg:#0f1426;--card:#1a2138;--ink:#e6ecff;--line:#333e63;--blue:#6d86ff;--on:#2b3a75;--ok:#175c34;--bad:#6e2630}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Be Vietnam Pro",system-ui,sans-serif}
+main{max-width:780px;margin:auto;padding:16px}h1{font-size:1.4rem}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:12px}
+button,input{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:10px;padding:8px 12px}
+button{cursor:pointer}button.main{background:var(--blue);border-color:var(--blue);color:#fff;font-weight:600}
+.wide{width:100%}.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.opts{display:grid;gap:8px;grid-template-columns:repeat(auto-fit,minmax(240px,1fr))}
+.tf{display:flex;gap:8px;margin:8px 0;align-items:center}.tf span{flex:1}
+.on{background:var(--on);border-color:var(--blue)}.ok{background:var(--ok)}.bad{background:var(--bad)}
+.bar{position:sticky;top:0;z-index:2}.muted{opacity:.72;font-size:.9rem}
+</style></head><body><main id="app">Đang tải…</main>
+<script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
+import { getFirestore, doc, getDoc, addDoc, collection } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
+const fb=initializeApp(window.FIREBASE_CONFIG), db=getFirestore(fb);
+const $=s=>document.querySelector(s), app=$('#app');
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const code=new URLSearchParams(location.search).get('code')?.toUpperCase()||'';
+let exam=null, user=[], timer, who='';
+
+function join(){
+  app.innerHTML=`<main><h1>Vào làm bài</h1><div class="card">
+  <p class="row"><input id="code" placeholder="Mã đề (6 ký tự)" value="${esc(code)}" style="flex:1;text-transform:uppercase"></p>
+  <p class="row"><input id="who" placeholder="Họ tên của bạn" style="flex:1"></p>
+  <p><button class="main" id="go">Vào thi</button></p><p class="muted" id="err"></p></div></main>`;
+  $('#go').onclick=()=>load($('#code').value.trim().toUpperCase(),$('#who').value.trim());
+}
+async function load(c,w){
+  if(!c)return;
+  const snap=await getDoc(doc(db,'examsPublic',c));
+  if(!snap.exists())return $('#err')?($('#err').textContent='Không tìm thấy mã đề này.'):alert('Không tìm thấy mã đề này.');
+  exam=snap.data(); exam.code=c; who=w; start();
+}
+function card(q,i){
+  let body;
+  if(q.type==='mc')body='<div class="opts">'+q.opts.map((o,j)=>`<button class="opt ${user[i]===j?'on':''}" data-i="${i}" data-j="${j}"><b>${'ABCDEF'[j]}.</b> ${esc(o)}</button>`).join('')+'</div>';
+  else if(q.type==='tf')body=q.opts.map((o,j)=>`<div class="tf"><span>${'abcdef'[j]}) ${esc(o)}</span>${[true,false].map(v=>`<button class="${user[i][j]===v?'on':''}" data-i="${i}" data-j="${j}" data-v="${+v}">${v?'Đúng':'Sai'}</button>`).join('')}</div>`).join('');
+  else body=`<input class="wide" data-i="${i}" value="${esc(user[i]||'')}" placeholder="Nhập đáp án">`;
+  return `<div class="card"><p><b>Câu ${i+1}.</b> ${esc(q.q)}</p>${body}</div>`;
+}
+function render(){
+  app.innerHTML=`<div class="card bar row" style="justify-content:space-between"><b>${esc(exam.name)}</b><button class="main" id="submit">Nộp bài</button></div>`
+    +exam.qs.map((q,i)=>card(q,i)).join('');
+  $('#submit').onclick=submit;
+}
+function start(){
+  user=exam.qs.map(q=>q.type==='tf'?q.opts.map(()=>null):null);
+  render();
+}
+const norm=s=>String(s||'').replace(/\s/g,'').replace(',','.').toLowerCase();
+function score(q,u){
+  if(q.type==='mc')return +(u===q.a);
+  if(q.type==='short')return +(norm(u)===norm(q.a));
+  const r=q.a.filter((v,j)=>u[j]===v).length;
+  return q.opts.length===4?[0,.1,.25,.5,1][r]:r/q.opts.length;
+}
+async function submit(){
+  let got=0,max=0;
+  exam.qs.forEach((q,i)=>{const w=q.type==='tf'?1:.25; max+=w; got+=w*score(q,user[i])});
+  const final=max?(got/max*10).toFixed(2):'—';
+  await addDoc(collection(db,'results'),{code:exam.code,exam:exam.name,who,score:final,at:Date.now()});
+  app.innerHTML=`<div class="card"><h1>Điểm của bạn: ${final} / 10</h1><p class="muted">Bài làm đã được gửi cho giáo viên.</p></div>`
+    +exam.qs.map((q,i)=>{
+      const s=score(q,user[i]);
+      return `<div class="card"><p><b>Câu ${i+1}.</b> ${esc(q.q)}</p>
+      ${q.type==='mc'?'<div class="opts">'+q.opts.map((o,j)=>`<button class="${j===q.a?'ok':j===user[i]?'bad':''}">${'ABCDEF'[j]}. ${esc(o)}</button>`).join('')+'</div>'
+      :q.type==='tf'?q.opts.map((o,j)=>`<div class="tf"><span>${esc(o)}</span><button class="${q.a[j]===true?'ok':''}">Đúng</button><button class="${q.a[j]===false?'ok':''}">Sai</button></div>`).join('')
+      :`<p>Đáp án đúng: <b>${esc(q.a||'(chưa có)')}</b> — bạn trả lời: ${esc(user[i]||'(bỏ trống)')}</p>`}</div>`;
+    }).join('');
+}
+document.addEventListener('click',e=>{
+  const b=e.target.closest('[data-j]'); if(!b)return;
+  const {i,j,v}=b.dataset;
+  if(v!==undefined)user[i][j]=!!+v; else user[i]=+j;
+  render(); // vẽ lại để tô sáng lựa chọn, không làm mất dữ liệu đã chọn
+});
+document.addEventListener('input',e=>{ if(e.target.dataset.i!==undefined) user[e.target.dataset.i]=e.target.value });
+if(code)load(code,''); else join();
+</script></body></html>

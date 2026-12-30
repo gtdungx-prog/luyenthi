@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="vi"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Phòng Thi - Giáo viên</title>
+<link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;600;700&display=swap" rel="stylesheet">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script src="firebase-config.js"></script>
+<style>
+:root{--bg:#f4f6fb;--card:#fff;--ink:#121a33;--line:#dfe3ef;--blue:#2a3a9f;--on:#dfe5ff;--ok:#c9f2d6;--bad:#ffd5d5}
+@media(prefers-color-scheme:dark){:root{--bg:#0f1426;--card:#1a2138;--ink:#e6ecff;--line:#333e63;--blue:#6d86ff;--on:#2b3a75;--ok:#175c34;--bad:#6e2630}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Be Vietnam Pro",system-ui,sans-serif}
+main{max-width:860px;margin:auto;padding:16px}h1{font-size:1.4rem}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:12px}
+button,input,select,textarea{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:10px;padding:8px 12px}
+button{cursor:pointer}button.main{background:var(--blue);border-color:var(--blue);color:#fff;font-weight:600}
+textarea,.wide{width:100%}.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.opts{display:grid;gap:8px;grid-template-columns:repeat(auto-fit,minmax(240px,1fr))}
+.tf{display:flex;gap:8px;margin:8px 0;align-items:center}.tf span{flex:1}
+.on{background:var(--on);border-color:var(--blue)}
+.muted{opacity:.72;font-size:.9rem}code{background:var(--bg);padding:2px 6px;border-radius:6px}
+table{width:100%;border-collapse:collapse}td{border-top:1px solid var(--line);padding:6px}
+</style></head><body><main id="app">Đang tải…</main>
+<script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
+import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut }
+  from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
+import { getFirestore, collection, doc, setDoc, getDocs, getDoc, deleteDoc, query, orderBy }
+  from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
+
+const fb = initializeApp(window.FIREBASE_CONFIG), auth = getAuth(fb), db = getFirestore(fb);
+
+const $=s=>document.querySelector(s), app=$('#app');
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const clean=s=>String(s).replace(/\x01/g,'').replace(/\s+/g,' ').trim();
+let me=null, exams=[], cur=null, qs=[], title='', raw='';
+
+/* ---------- đọc file & nhận dạng (giống bản chạy một mình) ---------- */
+async function readDocx(file){
+  const zip=await JSZip.loadAsync(file);
+  const xml=async p=>zip.file(p)?new DOMParser().parseFromString(await zip.file(p).async('string'),'application/xml'):null;
+  const doc=await xml('word/document.xml'), nx=await xml('word/numbering.xml');
+  const all=(e,n)=>e?[...e.getElementsByTagNameNS('*',n)]:[], one=(e,n)=>all(e,n)[0], at=(e,n)=>e?.getAttribute('w:'+n)??'';
+  const abs={}, nums={}, over={}, count={};
+  all(nx,'abstractNum').forEach(a=>abs[at(a,'abstractNumId')]=all(a,'lvl'));
+  all(nx,'num').forEach(n=>{nums[at(n,'numId')]=at(one(n,'abstractNumId'),'val'); if(one(n,'startOverride'))over[at(n,'numId')]=1});
+  const label=p=>{
+    const np=one(p,'numPr'); if(!np)return '';
+    const nid=at(one(np,'numId'),'val'), id=nums[nid], lv=+at(one(np,'ilvl'),'val')||0, L=abs[id]; if(!L||!L[lv])return '';
+    if(over[nid]){count[id]=[];delete over[nid]}
+    const c=count[id]??=[], start=i=>+at(one(L[i],'start'),'val')||1;
+    c[lv]=c[lv]==null?start(lv):c[lv]+1; c.length=lv+1;
+    const t=at(one(L[lv],'lvlText'),'val'); if(!t.includes('%'))return '';
+    return t.replace(/%(\d)/g,(_,d)=>{const i=d-1,n=c[i]??start(i),f=at(one(L[i],'numFmt'),'val');
+      return f==='upperLetter'?String.fromCharCode(64+n):f==='lowerLetter'?String.fromCharCode(96+n):n})+' ';
+  };
+  return all(doc,'p').map(p=>{
+    let s=label(p), on=false;
+    all(p,'r').forEach(r=>{
+      const pr=one(r,'rPr'), u=one(pr,'u'), mark=(u&&at(u,'val')!=='none')||/^(FF0000|EE0000|C00000)$/i.test(at(one(pr,'color'),'val'));
+      const t=[...r.children].map(c=>c.localName==='t'?c.textContent:c.localName==='tab'?'\t':c.localName==='br'?'\n':'').join('');
+      let add=t; if(t.trim()){ if(mark&&!on)add=t.replace(/^\s*/,'$&\x01'); on=mark } s+=add;
+    });
+    return s;
+  }).join('\n');
+}
+async function readPdf(file){
+  pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+  const pdf=await pdfjsLib.getDocument({data:await file.arrayBuffer(),isEvalSupported:false}).promise;
+  let out='';
+  for(let i=1;i<=pdf.numPages;i++){
+    let y=null,end=0;
+    for(const it of (await (await pdf.getPage(i)).getTextContent()).items){
+      const x=it.transform[4], ny=it.transform[5];
+      if(y!==null&&Math.abs(ny-y)>4)out+='\n'; else if(x-end>2)out+=' ';
+      out+=it.str; y=ny; end=x+it.width;
+    }
+    out+='\n';
+  }
+  return out;
+}
+function findOpts(t,letters){
+  const re=L=>new RegExp(`(?<=^|[\\s;])[*\\x01]*${L}\\x01?[ \\t]*[.)/:]`,'g');
+  let best=[];
+  for(const m of t.matchAll(re(letters[0]))){
+    const seq=[{i:m.index,len:m[0].length}]; let pos=m.index+m[0].length;
+    for(const L of letters.slice(1)){const r=re(L); r.lastIndex=pos; const n=r.exec(t); if(!n)break; seq.push({i:n.index,len:n[0].length}); pos=r.lastIndex}
+    if(seq.length>=best.length)best=seq;
+  }
+  return best.length>1?best:null;
+}
+const DS=s=>/^đ/i.test(s);
+function parse(text){
+  let t=text.replace(/\r/g,'').replace(/\u00a0/g,' ').normalize('NFC'), key='';
+  const k=t.search(/^[ \t\x01]*(?:BẢNG[ \t]+)?ĐÁP[ \t]+ÁN[ \t\x01]*:?[ \t]*(?=$|\d+[ \t]*[-.:)]?[ \t]*(?:[A-F]\b|[ĐS]{2}))/im);
+  if(k>=0){key=t.slice(k).replace(/\x01/g,'');t=t.slice(0,k)}
+  const hasCau=/^[ \t\x01*]*(?:Câu|Question)[ \t\x01]*\d+/im.test(t);
+  const split=hasCau?/(?=^[ \t\x01*]*(?:(?:Câu|Question)[ \t\x01]*\d+|PHẦN[ \t]+[IVX\d]+))/im:/(?=^[ \t\x01*]*(?:\d+[ \t]*[.)]|PHẦN[ \t]+[IVX\d]+))/im;
+  const head=hasCau?/^[\s\x01*]*(?:Câu|Question)[\s\x01]*(\d+)\x01*\s*[.:)\]\/-]?/i:/^[\s\x01*]*(\d+)\s*[.)]/;
+  let tfPart=false; const out=[];
+  for(let c of t.split(split)){
+    if(/^[\s\x01*]*PHẦN/i.test(c)){tfPart=/đúng[\s\S]{0,12}sai/i.test(c);continue}
+    const h=c.match(head); if(!h)continue;
+    c=c.slice(h[0].length);
+    let ans='', ex='';
+    c=c.replace(/^[ \t\x01*]*(?:(?:Đáp án(?: đúng)?|ĐA)[ \t\x01]*[:\-]|Chọn(?=[ \t\x01]+[A-F][ \t\x01]*(?:\.|$)))[ \t\x01]*(.+)$/im,(_,a)=>{ans=clean(a);return ''});
+    c=c.replace(/\n[ \t\x01]*(?:Lời giải|Hướng dẫn giải|Giải thích)[\s\S]*$/i,m=>{ex=clean(m);return ''});
+    const up=findOpts(c,'ABCDEF'), low=findOpts(c,'abcdef');
+    const useLow=low&&(!up||low.length>=up.length), seq=useLow?low:up;
+    let stem=c, opts=[], marks=[];
+    if(seq){stem=c.slice(0,seq[0].i); seq.forEach((s,j)=>{const part=c.slice(s.i,seq[j+1]?.i).trim();
+      marks.push(/\x01|^\*|\*$/.test(part)); opts.push(clean(c.slice(s.i+s.len,seq[j+1]?.i)).replace(/^\*|\*$/g,'').trim())})}
+    let type=useLow||(seq&&tfPart)?'tf':seq?'mc':(/đúng\s*(hay|\/|,)?\s*sai|\(\s*[ĐS]\s*\)\s*$/i.test(c)||/^(đúng|sai|đ|s)\.?$/i.test(ans))?'tf':'short';
+    if(type==='tf'&&!opts.length){opts=[clean(stem)];stem='Nhận định sau đúng hay sai?';marks=[false]}
+    let a;
+    if(type==='tf'){
+      const tok=ans.match(/Đúng|Sai|Đ|S/gi), tag=/\(\s*Đ\s*\)/i.test(c)?'Đúng|Sai|Đ|S':'Đúng|Sai';
+      const re=new RegExp(`\\s*(?:[(\\[]\\s*(${tag})\\s*[)\\]]|[-–=]\\s*(Đúng|Sai))[\\s.]*$`,'i');
+      a=opts.map((o,j)=>{let v=null; opts[j]=o.replace(re,(_,x,y)=>{v=DS(x||y);return ''});
+        return v??(tok?.length===opts.length?DS(tok[j]):marks.some(Boolean)?marks[j]:null)});
+    }else if(type==='mc'){
+      const m=ans.match(/^[\s*]*([A-F])(?![\p{L}])/iu);
+      a=m?m[1].toUpperCase().charCodeAt(0)-65:marks.filter(Boolean).length===1?marks.indexOf(true):null;
+    }else a=ans;
+    out.push({n:+h[1],type,q:clean(stem),opts,a,ex});
+  }
+  for(const [,n,v] of key.matchAll(/(\d+)[ \t]*[-.:)]?[ \t]*([A-F](?![\p{L}])|(?:[ĐS][ \t,]*){2,6})/gu)){
+    const tok=v.match(/[ĐS]/g);
+    if(tok&&!/[A-F]/.test(v)){const q=out.find(q=>q.n==n&&q.type==='tf'&&q.a.includes(null)); if(q&&tok.length===q.opts.length)q.a=tok.map(DS)}
+    else{const q=out.find(q=>q.n==n&&q.type==='mc'&&q.a==null); if(q)q.a=v.charCodeAt(0)-65}
+  }
+  return out;
+}
+function card(q,i){
+  let body;
+  if(q.type==='mc')body='<div class="opts">'+q.opts.map((o,j)=>`<button class="opt ${q.a===j?'on':''}" data-i="${i}" data-j="${j}"><b>${'ABCDEF'[j]}.</b> ${esc(o)}</button>`).join('')+'</div>';
+  else if(q.type==='tf')body=q.opts.map((o,j)=>`<div class="tf"><span>${'abcdef'[j]}) ${esc(o)}</span>${[true,false].map(v=>`<button class="${q.a[j]===v?'on':''}" data-i="${i}" data-j="${j}" data-v="${+v}">${v?'Đúng':'Sai'}</button>`).join('')}</div>`).join('');
+  else body=`<input class="wide" data-i="${i}" value="${esc(q.a||'')}" placeholder="Đáp án">`;
+  return `<div class="card"><p><b>Câu ${i+1}.</b> ${esc(q.q)}</p>${body}</div>`;
+}
+const code6=()=>Array.from({length:6},()=>'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[Math.random()*32|0]).join('');
+
+/* ---------- màn hình ---------- */
+function login(){
+  app.innerHTML=`<main><h1>Phòng Thi — Giáo viên</h1>
+  <div class="card"><p class="row"><input id="email" placeholder="Email" style="flex:1"><input id="pass" type="password" placeholder="Mật khẩu" style="flex:1"></p>
+  <p class="row"><button class="main" data-x="in">Đăng nhập</button><button data-x="up">Tạo tài khoản</button></p>
+  <p class="muted" id="err"></p></div></main>`;
+}
+async function dashboard(){
+  const snap=await getDocs(collection(db,'teachers',me.uid,'exams'));
+  exams=snap.docs.map(d=>({id:d.id,...d.data()}));
+  app.innerHTML=`<main><div class="row" style="justify-content:space-between"><h1>Đề của tôi</h1><button data-x="out">Đăng xuất</button></div>
+  <div class="card"><p><input id="title" class="wide" placeholder="Tên đề" value="${esc(title)}"></p>
+  <p><input type="file" id="file" class="wide" accept=".docx,.pdf,.txt"></p>
+  <textarea id="text" rows="10" placeholder="Hoặc dán đề vào đây:&#10;Câu 1: ...&#10;A. ...  *B. ...  C. ...  D. ...">${esc(raw.replace(/\x01/g,'*'))}</textarea>
+  <p><button class="main" data-x="read">Nhận dạng đề</button></p></div>
+  ${qs.length?`<div class="card"><p>${qs.length} câu — kiểm tra lại rồi lưu/công bố.</p><p class="row"><button class="main" data-x="save">Lưu đề</button></p></div>${qs.map((q,i)=>card(q,i)).join('')}`:''}
+  <h1>Đã lưu</h1>
+  ${exams.length?exams.map(e=>`<div class="card row" style="justify-content:space-between">
+    <div><b>${esc(e.name)}</b> — ${e.qs.length} câu ${e.code?`<div class="muted">Mã: <code>${e.code}</code> — link: <code>student.html?code=${e.code}</code></div>`:''}</div>
+    <div class="row">${!e.code?`<button class="main" data-x="pub" data-id="${e.id}">Công bố</button>`:`<button data-x="results" data-id="${e.id}">Xem điểm</button>`}<button data-x="del" data-id="${e.id}">Xóa</button></div></div>`).join('')
+  :'<div class="card muted">Chưa có đề nào.</div>'}
+  </main>`;
+}
+async function showResults(id){
+  const e=exams.find(x=>x.id===id);
+  const snap=await getDocs(query(collection(db,'results')));
+  const rows=snap.docs.map(d=>d.data()).filter(r=>r.code===e.code);
+  app.innerHTML=`<main><button data-x="back">← Quay lại</button><h1>Kết quả — ${esc(e.name)}</h1>
+  <div class="card"><table><tr><td><b>Học sinh</b></td><td><b>Điểm</b></td><td><b>Thời gian</b></td></tr>
+  ${rows.map(r=>`<tr><td>${esc(r.who||'(không ghi tên)')}</td><td>${r.score}</td><td>${new Date(r.at).toLocaleString('vi')}</td></tr>`).join('')||'<tr><td colspan="3" class="muted">Chưa có bài nộp.</td></tr>'}
+  </table></div></main>`;
+}
+
+document.addEventListener('click',async e=>{
+  const b=e.target.closest('[data-x]'); if(!b)return;
+  const {x,id,i,j,v}=b.dataset;
+  if(j!==undefined){const q=qs[i]; if(v!==undefined)q.a[j]=!!+v; else q.a=+j; return dashboard().then(()=>{});}
+  try{
+    if(x==='in'){await signInWithEmailAndPassword(auth,$('#email').value,$('#pass').value)}
+    if(x==='up'){await createUserWithEmailAndPassword(auth,$('#email').value,$('#pass').value)}
+    if(x==='out'){await signOut(auth)}
+    if(x==='read'){raw=$('#text').value; title=$('#title').value.trim(); qs=parse(raw); dashboard()}
+    if(x==='save'){
+      if(!title)return alert('Nhập tên đề.');
+      await setDoc(doc(collection(db,'teachers',me.uid,'exams')),{name:title,qs,createdAt:Date.now()});
+      qs=[];raw='';title=''; dashboard();
+    }
+    if(x==='pub'){
+      const e2=exams.find(v=>v.id===id), code=code6();
+      await setDoc(doc(db,'examsPublic',code),{teacherUid:me.uid,examId:id,name:e2.name,qs:e2.qs,createdAt:Date.now()});
+      await setDoc(doc(db,'teachers',me.uid,'exams',id),{...e2,code},{merge:true});
+      dashboard();
+    }
+    if(x==='del'&&confirm('Xóa đề này?')){await deleteDoc(doc(db,'teachers',me.uid,'exams',id)); dashboard()}
+    if(x==='results')showResults(id);
+    if(x==='back')dashboard();
+  }catch(err){ const el=$('#err'); if(el)el.textContent=err.message; else alert(err.message) }
+});
+document.addEventListener('change',async e=>{
+  if(e.target.id!=='file')return;
+  const f=e.target.files[0]; if(!f)return;
+  raw=/\.docx$/i.test(f.name)?await readDocx(f):/\.pdf$/i.test(f.name)?await readPdf(f):await f.text();
+  title=f.name.replace(/\.\w+$/,''); dashboard();
+});
+onAuthStateChanged(auth,u=>{ me=u; u?dashboard():login() });
+</script></body></html>
